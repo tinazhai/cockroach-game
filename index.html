@@ -18,6 +18,7 @@
       min-height: 100vh;
       display: grid;
       place-items: center;
+      padding: 12px;
       background: radial-gradient(circle at 20% 20%, var(--bg1), var(--bg2));
       color: var(--ink);
       font-family: "Trebuchet MS", "Lucida Sans Unicode", "Lucida Grande", "Lucida Sans", Arial, sans-serif;
@@ -26,20 +27,23 @@
       display: grid;
       gap: 12px;
       place-items: center;
+      width: min(100%, 960px);
     }
     canvas {
-      width: min(92vw, 920px);
+      width: min(100%, 920px);
       height: auto;
       border: 3px solid #3b2f24;
       background: #f8f4ec;
       box-shadow: 0 12px 40px rgba(43, 36, 29, 0.25);
       border-radius: 10px;
       image-rendering: crisp-edges;
+      touch-action: manipulation;
     }
     .hint {
       font-size: 14px;
       opacity: 0.8;
       text-align: center;
+      padding: 0 8px;
     }
     button#bg-btn {
       border: none;
@@ -50,9 +54,33 @@
       color: #f8f4ec;
       cursor: pointer;
       box-shadow: 0 6px 16px rgba(43, 36, 29, 0.3);
+      touch-action: manipulation;
     }
     button#bg-btn:hover {
       background: #3b3229;
+    }
+    @media (max-width: 680px) and (orientation: portrait) {
+      body {
+        min-height: 100dvh;
+        padding: 10px 8px 14px;
+        align-content: start;
+      }
+      .frame {
+        gap: 10px;
+      }
+      canvas {
+        width: 100%;
+        border-width: 2px;
+        border-radius: 8px;
+      }
+      button#bg-btn {
+        width: min(100%, 340px);
+        font-size: 14px;
+        padding: 10px 14px;
+      }
+      .hint {
+        font-size: 13px;
+      }
     }
   </style>
 </head>
@@ -68,6 +96,9 @@
   <script>
     const canvas = document.getElementById("game");
     const ctx = canvas.getContext("2d");
+    const CANVAS_LANDSCAPE = { w: 900, h: 600 };
+    const CANVAS_PORTRAIT = { w: 600, h: 900 };
+    const portraitQuery = window.matchMedia("(max-width: 680px) and (orientation: portrait)");
 
     const state = {
       mode: "start",
@@ -135,6 +166,33 @@
         pauseTimer: rand(0.15, 0.5),
         legPhase: rand(0, Math.PI * 2),
       };
+    }
+
+    function scalePoints(arr, sx, sy) {
+      for (const p of arr) {
+        p.x *= sx;
+        p.y *= sy;
+      }
+    }
+
+    function applyCanvasSize() {
+      const usePortrait = portraitQuery.matches && !document.fullscreenElement;
+      const nextW = usePortrait ? CANVAS_PORTRAIT.w : CANVAS_LANDSCAPE.w;
+      const nextH = usePortrait ? CANVAS_PORTRAIT.h : CANVAS_LANDSCAPE.h;
+      const prevW = canvas.width;
+      const prevH = canvas.height;
+
+      if (prevW === nextW && prevH === nextH) return;
+
+      const sx = nextW / prevW;
+      const sy = nextH / prevH;
+
+      canvas.width = nextW;
+      canvas.height = nextH;
+
+      scalePoints(state.roaches, sx, sy);
+      scalePoints(state.blood, sx, sy);
+      scalePoints(state.stains, sx, sy);
     }
 
     function resetGame() {
@@ -594,10 +652,14 @@
         canvas.style.width = "100vw";
         canvas.style.height = "100vh";
       } else {
-        canvas.style.width = "min(92vw, 920px)";
+        canvas.style.width = "min(100%, 920px)";
         canvas.style.height = "auto";
       }
+      applyCanvasSize();
     });
+
+    portraitQuery.addEventListener("change", applyCanvasSize);
+    window.addEventListener("resize", applyCanvasSize);
 
     window.render_game_to_text = function renderGameToText() {
       const payload = {
@@ -622,6 +684,7 @@
       render();
     };
 
+    applyCanvasSize();
     resetGame();
     requestAnimationFrame(gameLoop);
   </script>
