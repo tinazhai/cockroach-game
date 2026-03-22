@@ -1,0 +1,629 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cockroach Clicker</title>
+  <style>
+    :root {
+      --bg1: #f4f1e8;
+      --bg2: #e3dccd;
+      --ink: #2b241d;
+      --accent: #b2462f;
+      --accent2: #5f7b4f;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at 20% 20%, var(--bg1), var(--bg2));
+      color: var(--ink);
+      font-family: "Trebuchet MS", "Lucida Sans Unicode", "Lucida Grande", "Lucida Sans", Arial, sans-serif;
+    }
+    .frame {
+      display: grid;
+      gap: 12px;
+      place-items: center;
+    }
+    canvas {
+      width: min(92vw, 920px);
+      height: auto;
+      border: 3px solid #3b2f24;
+      background: #f8f4ec;
+      box-shadow: 0 12px 40px rgba(43, 36, 29, 0.25);
+      border-radius: 10px;
+      image-rendering: crisp-edges;
+    }
+    .hint {
+      font-size: 14px;
+      opacity: 0.8;
+      text-align: center;
+    }
+    button#bg-btn {
+      border: none;
+      padding: 12px 18px;
+      font-size: 15px;
+      border-radius: 8px;
+      background: #2b241d;
+      color: #f8f4ec;
+      cursor: pointer;
+      box-shadow: 0 6px 16px rgba(43, 36, 29, 0.3);
+    }
+    button#bg-btn:hover {
+      background: #3b3229;
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <div>
+      <button id="bg-btn" type="button">Background: Kitchen</button>
+    </div>
+    <canvas id="game" width="900" height="600"></canvas>
+    <div class="hint">Click to squish. Press F to toggle fullscreen.</div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    const state = {
+      mode: "start",
+      kills: 0,
+      timeLeft: 60,
+      roaches: [],
+      blood: [],
+      stains: [],
+      background: "kitchen",
+      lastTime: 0,
+    };
+
+    const ROACH_INITIAL = 10;
+    const ROACH_MAX = 30;
+    const ROACH_SPAWN_RATE = 0.65;
+    const ROACH_RADIUS = 12;
+    const BLOOD_LIFETIME = 0.8;
+    const BODY_FADE = 0.18;
+    const AUDIO = {
+      ctx: null,
+      unlocked: false,
+    };
+
+    const roachSprite = new Image();
+    roachSprite.src =
+      "data:image/svg+xml;utf8," +
+      encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60">
+          <defs>
+            <linearGradient id="g1" x1="0" x2="1">
+              <stop offset="0" stop-color="#2b1a10"/>
+              <stop offset="0.5" stop-color="#6b3f26"/>
+              <stop offset="1" stop-color="#2a140b"/>
+            </linearGradient>
+            <radialGradient id="g2" cx="0.65" cy="0.5" r="0.6">
+              <stop offset="0" stop-color="#8b5a38"/>
+              <stop offset="1" stop-color="#3a1f12"/>
+            </radialGradient>
+          </defs>
+          <ellipse cx="58" cy="30" rx="34" ry="18" fill="url(#g1)" stroke="#1b0f08" stroke-width="3"/>
+          <ellipse cx="84" cy="30" rx="16" ry="12" fill="url(#g2)" stroke="#1b0f08" stroke-width="2"/>
+          <path d="M30 20 L70 30 L30 40" stroke="rgba(0,0,0,0.35)" stroke-width="2"/>
+          <path d="M36 16 L74 30 L36 44" stroke="rgba(0,0,0,0.25)" stroke-width="1.6"/>
+          <circle cx="90" cy="26" r="2.5" fill="#0a0503"/>
+          <circle cx="90" cy="34" r="2.5" fill="#0a0503"/>
+        </svg>`
+      );
+
+    function rand(min, max) {
+      return Math.random() * (max - min) + min;
+    }
+
+    function makeRoach() {
+      const angle = rand(0, Math.PI * 2);
+      return {
+        x: rand(40, canvas.width - 40),
+        y: rand(60, canvas.height - 60),
+        baseSpeed: rand(55, 110),
+        speed: 0,
+        angle,
+        wiggle: rand(0.8, 1.6),
+        dead: false,
+        deadTimer: BODY_FADE,
+        crawlTimer: 0,
+        pauseTimer: rand(0.15, 0.5),
+        legPhase: rand(0, Math.PI * 2),
+      };
+    }
+
+    function resetGame() {
+      state.kills = 0;
+      state.timeLeft = 60;
+      state.roaches = Array.from({ length: ROACH_INITIAL }, makeRoach);
+      state.blood = [];
+      state.stains = [];
+      state.spawnTimer = 0;
+    }
+
+    function startGame() {
+      resetGame();
+      state.mode = "playing";
+    }
+
+    function endGame() {
+      state.mode = "ended";
+      playEnd();
+    }
+
+    function update(dt) {
+      if (state.mode !== "playing") return;
+
+      state.timeLeft -= dt;
+      if (state.timeLeft <= 0) {
+        state.timeLeft = 0;
+        endGame();
+        return;
+      }
+
+      state.spawnTimer += dt;
+      while (state.spawnTimer >= ROACH_SPAWN_RATE) {
+        state.spawnTimer -= ROACH_SPAWN_RATE;
+        if (state.roaches.length < ROACH_MAX) {
+          state.roaches.push(makeRoach());
+          playScurry(0.08);
+        }
+      }
+
+      for (const roach of state.roaches) {
+        if (roach.dead) {
+          roach.deadTimer -= dt;
+          continue;
+        }
+        if (roach.pauseTimer > 0) {
+          roach.pauseTimer -= dt;
+          roach.speed = Math.max(0, roach.speed - 80 * dt);
+        } else {
+          roach.crawlTimer -= dt;
+          if (roach.crawlTimer <= 0) {
+            roach.crawlTimer = rand(0.25, 1.1);
+            roach.baseSpeed = rand(70, 160);
+          }
+          roach.speed += (roach.baseSpeed - roach.speed) * Math.min(1, dt * 6);
+          roach.angle += rand(-1.2, 1.2) * roach.wiggle * dt;
+        }
+
+        roach.x += Math.cos(roach.angle) * roach.speed * dt;
+        roach.y += Math.sin(roach.angle) * roach.speed * dt;
+        roach.legPhase += dt * (4 + roach.speed * 0.03);
+
+        if (roach.x < ROACH_RADIUS || roach.x > canvas.width - ROACH_RADIUS) {
+          roach.angle = Math.PI - roach.angle;
+          roach.x = Math.max(ROACH_RADIUS, Math.min(canvas.width - ROACH_RADIUS, roach.x));
+          roach.pauseTimer = rand(0.08, 0.3);
+        }
+        if (roach.y < ROACH_RADIUS || roach.y > canvas.height - ROACH_RADIUS) {
+          roach.angle = -roach.angle;
+          roach.y = Math.max(ROACH_RADIUS, Math.min(canvas.height - ROACH_RADIUS, roach.y));
+          roach.pauseTimer = rand(0.08, 0.3);
+        }
+      }
+
+      state.roaches = state.roaches.filter((r) => !r.dead || r.deadTimer > 0);
+      state.blood = state.blood.filter((s) => {
+        s.life -= dt;
+        return s.life > 0;
+      });
+    }
+
+    function drawBackground() {
+      if (state.background === "kitchen") {
+        const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+        grad.addColorStop(0, "#f4e7d3");
+        grad.addColorStop(1, "#e6d2b8");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // backsplash tiles
+        ctx.fillStyle = "rgba(255,255,255,0.35)";
+        for (let x = 0; x < canvas.width; x += 70) {
+          for (let y = 0; y < 160; y += 45) {
+            ctx.fillRect(x + 6, y + 6, 54, 30);
+          }
+        }
+
+        // counter
+        ctx.fillStyle = "#b88b60";
+        ctx.fillRect(0, canvas.height - 120, canvas.width, 120);
+        ctx.fillStyle = "rgba(60,40,25,0.2)";
+        for (let x = 20; x < canvas.width; x += 80) {
+          ctx.fillRect(x, canvas.height - 120, 30, 120);
+        }
+
+        // sink
+        ctx.fillStyle = "#cfd6db";
+        ctx.fillRect(canvas.width - 200, canvas.height - 110, 140, 70);
+        ctx.strokeStyle = "#90a0aa";
+        ctx.strokeRect(canvas.width - 200, canvas.height - 110, 140, 70);
+      } else if (state.background === "table") {
+        const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+        grad.addColorStop(0, "#d1a676");
+        grad.addColorStop(1, "#b48353");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // wood planks
+        ctx.strokeStyle = "rgba(90, 55, 30, 0.35)";
+        ctx.lineWidth = 2;
+        for (let y = 40; y < canvas.height; y += 80) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(canvas.width, y + 8);
+          ctx.stroke();
+        }
+
+        // table vignette
+        ctx.fillStyle = "rgba(60, 35, 20, 0.2)";
+        ctx.fillRect(0, 0, canvas.width, 40);
+        ctx.fillRect(0, canvas.height - 40, canvas.width, 40);
+      } else {
+        const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+        grad.addColorStop(0, "#e7eef4");
+        grad.addColorStop(1, "#c7d7e5");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // bathroom tiles
+        ctx.strokeStyle = "rgba(90, 120, 140, 0.35)";
+        ctx.lineWidth = 1;
+        for (let x = 0; x < canvas.width; x += 60) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, canvas.height);
+          ctx.stroke();
+        }
+        for (let y = 0; y < canvas.height; y += 60) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(canvas.width, y);
+          ctx.stroke();
+        }
+
+        // tub outline
+        ctx.strokeStyle = "rgba(100, 120, 140, 0.6)";
+        ctx.lineWidth = 3;
+        ctx.strokeRect(60, canvas.height - 140, canvas.width - 120, 90);
+      }
+    }
+
+    function drawRoach(roach) {
+      const { x, y } = roach;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(roach.angle);
+
+      const legSwing = Math.sin(roach.legPhase) * 3;
+
+      // legs (3 pairs): front 45deg, middle horizontal, rear 45deg
+      ctx.strokeStyle = "#2b1a10";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      const legLen = 10;
+      const diag = legLen * 0.72;
+      const sway = legSwing * 0.25;
+      const sideY = 5.5;
+
+      // front pair (toward head, 45deg)
+      ctx.moveTo(10, -sideY);
+      ctx.lineTo(10 + diag, -sideY - diag + sway);
+      ctx.moveTo(10, sideY);
+      ctx.lineTo(10 + diag, sideY + diag - sway);
+
+      // middle pair (horizontal)
+      ctx.moveTo(0, -sideY);
+      ctx.lineTo(0, -sideY - legLen + sway);
+      ctx.moveTo(0, sideY);
+      ctx.lineTo(0, sideY + legLen - sway);
+
+      // rear pair (toward tail, 45deg)
+      ctx.moveTo(-10, -sideY);
+      ctx.lineTo(-10 - diag, -sideY - diag - sway);
+      ctx.moveTo(-10, sideY);
+      ctx.lineTo(-10 - diag, sideY + diag + sway);
+      ctx.stroke();
+
+      // body sprite
+      if (roachSprite.complete) {
+        ctx.drawImage(roachSprite, -30, -15, 60, 30);
+      } else {
+        ctx.fillStyle = "#6b3f26";
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 18, 10, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // antennae (curved)
+      ctx.strokeStyle = "#1a0d07";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(15, -4.5);
+      ctx.bezierCurveTo(22, -1, 31, -12, 40, -24);
+      ctx.moveTo(15, 4.5);
+      ctx.bezierCurveTo(22, 1, 31, 12, 40, 24);
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    function drawHud() {
+      ctx.fillStyle = "#2b241d";
+      ctx.font = "bold 20px 'Trebuchet MS', sans-serif";
+      ctx.fillText(`Kills: ${state.kills}`, 20, 30);
+      ctx.fillText(`Time: ${state.timeLeft.toFixed(0)}s`, 20, 56);
+    }
+
+    function drawStartScreen() {
+      ctx.fillStyle = "rgba(43, 36, 29, 0.85)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#f8f4ec";
+      ctx.font = "bold 46px 'Trebuchet MS', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Cockroach Crawl", canvas.width / 2, canvas.height / 2 - 40);
+
+      ctx.font = "20px 'Trebuchet MS', sans-serif";
+      ctx.fillText("Click START to begin the 60-second hunt", canvas.width / 2, canvas.height / 2 + 5);
+
+      const btn = getStartButtonRect();
+      ctx.fillStyle = "#b2462f";
+      ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
+      ctx.fillStyle = "#f8f4ec";
+      ctx.font = "bold 24px 'Trebuchet MS', sans-serif";
+      ctx.fillText("START", btn.x + btn.w / 2, btn.y + btn.h / 2 + 8);
+      ctx.textAlign = "left";
+    }
+
+    function drawEndScreen() {
+      ctx.fillStyle = "rgba(43, 36, 29, 0.85)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#f8f4ec";
+      ctx.font = "bold 40px 'Trebuchet MS', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Time's Up!", canvas.width / 2, canvas.height / 2 - 40);
+      ctx.font = "22px 'Trebuchet MS', sans-serif";
+      ctx.fillText(`You killed ${state.kills} cockroaches`, canvas.width / 2, canvas.height / 2 + 5);
+
+      const btn = getStartButtonRect();
+      ctx.fillStyle = "#5f7b4f";
+      ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
+      ctx.fillStyle = "#f8f4ec";
+      ctx.font = "bold 22px 'Trebuchet MS', sans-serif";
+      ctx.fillText("PLAY AGAIN", btn.x + btn.w / 2, btn.y + btn.h / 2 + 7);
+      ctx.textAlign = "left";
+    }
+
+    function render() {
+      drawBackground();
+      for (const stain of state.stains) {
+        for (const blot of stain.blots) {
+          ctx.fillStyle = `rgba(95, 0, 0, ${blot.a})`;
+          ctx.beginPath();
+          ctx.ellipse(stain.x + blot.dx, stain.y + blot.dy, blot.r, blot.r * blot.s, blot.rot, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      for (const splash of state.blood) {
+        const alpha = Math.max(0, splash.life / BLOOD_LIFETIME);
+        ctx.fillStyle = `rgba(170, 0, 0, ${0.85 * alpha})`;
+        ctx.beginPath();
+        ctx.ellipse(splash.x, splash.y, splash.r, splash.r * 0.75, splash.rot, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (const roach of state.roaches) {
+        if (!roach.dead) drawRoach(roach);
+      }
+
+      if (state.mode === "playing") {
+        drawHud();
+      }
+
+      if (state.mode === "start") {
+        drawStartScreen();
+      } else if (state.mode === "ended") {
+        drawEndScreen();
+      }
+    }
+
+    function gameLoop(timestamp) {
+      const dt = Math.min(0.05, (timestamp - state.lastTime) / 1000 || 0);
+      state.lastTime = timestamp;
+      update(dt);
+      render();
+      requestAnimationFrame(gameLoop);
+    }
+
+    function getCanvasPos(evt) {
+      const rect = canvas.getBoundingClientRect();
+      const x = ((evt.clientX - rect.left) / rect.width) * canvas.width;
+      const y = ((evt.clientY - rect.top) / rect.height) * canvas.height;
+      return { x, y };
+    }
+
+    function getStartButtonRect() {
+      return {
+        w: 200,
+        h: 60,
+        x: canvas.width / 2 - 100,
+        y: canvas.height / 2 + 40,
+      };
+    }
+
+    const bgBtn = document.getElementById("bg-btn");
+    const backgrounds = ["kitchen", "table", "bathroom"];
+    bgBtn.addEventListener("click", () => {
+      const idx = backgrounds.indexOf(state.background);
+      state.background = backgrounds[(idx + 1) % backgrounds.length];
+      const label = state.background[0].toUpperCase() + state.background.slice(1);
+      bgBtn.textContent = `Background: ${label}`;
+    });
+
+    canvas.addEventListener("click", (evt) => {
+      const { x, y } = getCanvasPos(evt);
+
+      if (state.mode === "start" || state.mode === "ended") {
+        const btn = getStartButtonRect();
+        if (x >= btn.x && x <= btn.x + btn.w && y >= btn.y && y <= btn.y + btn.h) {
+          startGame();
+          return;
+        }
+      }
+
+      if (state.mode !== "playing") return;
+
+      for (const roach of state.roaches) {
+        if (roach.dead) continue;
+        const dx = roach.x - x;
+        const dy = roach.y - y;
+        if (Math.hypot(dx, dy) <= ROACH_RADIUS + 6) {
+          roach.dead = true;
+          state.kills += 1;
+          roach.deadTimer = BODY_FADE;
+          playSquish();
+          for (let i = 0; i < 16; i += 1) {
+            state.blood.push({
+              x: roach.x + rand(-18, 18),
+              y: roach.y + rand(-18, 18),
+              r: rand(6, 18),
+              rot: rand(0, Math.PI * 2),
+              life: BLOOD_LIFETIME,
+            });
+          }
+          const blots = [];
+          const count = Math.floor(rand(8, 14));
+          for (let i = 0; i < count; i += 1) {
+            blots.push({
+              dx: rand(-16, 16),
+              dy: rand(-16, 16),
+              r: rand(6, 18),
+              s: rand(0.5, 0.9),
+              a: rand(0.25, 0.8),
+              rot: rand(0, Math.PI * 2),
+            });
+          }
+          state.stains.push({
+            x: roach.x + rand(-6, 6),
+            y: roach.y + rand(-6, 6),
+            blots,
+          });
+          break;
+        }
+      }
+    });
+
+    function ensureAudio() {
+      if (AUDIO.unlocked) return;
+      AUDIO.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      AUDIO.unlocked = true;
+    }
+
+    function playSquish() {
+      if (!AUDIO.unlocked) return;
+      const ctx = AUDIO.ctx;
+      const buffer = ctx.createBuffer(1, ctx.sampleRate * 0.12, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < data.length; i += 1) {
+        data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.value = 900;
+      const gain = ctx.createGain();
+      gain.gain.value = 0.6;
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      noise.start();
+    }
+
+    function playScurry(level = 0.05) {
+      if (!AUDIO.unlocked) return;
+      const ctx = AUDIO.ctx;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "square";
+      osc.frequency.value = rand(120, 220);
+      gain.gain.value = level;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.06);
+    }
+
+    function playEnd() {
+      if (!AUDIO.unlocked) return;
+      const ctx = AUDIO.ctx;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.value = 520;
+      gain.gain.value = 0.12;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.frequency.exponentialRampToValueAtTime(240, ctx.currentTime + 0.4);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+      osc.stop(ctx.currentTime + 0.5);
+    }
+
+    document.addEventListener("pointerdown", ensureAudio, { once: true });
+    document.addEventListener("keydown", ensureAudio, { once: true });
+
+    document.addEventListener("keydown", (evt) => {
+      if (evt.key.toLowerCase() === "f") {
+        if (!document.fullscreenElement) {
+          canvas.requestFullscreen?.();
+        } else {
+          document.exitFullscreen?.();
+        }
+      }
+    });
+
+    document.addEventListener("fullscreenchange", () => {
+      if (document.fullscreenElement === canvas) {
+        canvas.style.width = "100vw";
+        canvas.style.height = "100vh";
+      } else {
+        canvas.style.width = "min(92vw, 920px)";
+        canvas.style.height = "auto";
+      }
+    });
+
+    window.render_game_to_text = function renderGameToText() {
+      const payload = {
+        mode: state.mode,
+        note: "origin top-left, x increases right, y increases down",
+        timeLeft: Number(state.timeLeft.toFixed(2)),
+        kills: state.kills,
+        activeRoaches: state.roaches.filter((r) => !r.dead).length,
+        stains: state.stains.length,
+        roaches: state.roaches
+          .filter((r) => !r.dead)
+          .map((r) => ({ x: Number(r.x.toFixed(1)), y: Number(r.y.toFixed(1)) })),
+      };
+      return JSON.stringify(payload);
+    };
+
+    window.advanceTime = (ms) => {
+      const steps = Math.max(1, Math.round(ms / (1000 / 60)));
+      for (let i = 0; i < steps; i += 1) {
+        update(1 / 60);
+      }
+      render();
+    };
+
+    resetGame();
+    requestAnimationFrame(gameLoop);
+  </script>
+</body>
+</html>
